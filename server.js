@@ -4,13 +4,16 @@ const path = require('path');
 const { ExpressPeerServer } = require('peer');
 
 const app = express();
+app.set('trust proxy', true);
+
 const server = http.createServer(app);
 const PORT = Number(process.env.PORT) || 10000;
 
-// The browser game connects to this same domain at /peerjs.
+// Render terminates HTTPS at its proxy. Tell PeerJS to trust forwarded headers.
 const peerServer = ExpressPeerServer(server, {
   path: '/',
-  debug: process.env.NODE_ENV !== 'production'
+  proxied: true,
+  debug: true
 });
 
 app.use('/peerjs', peerServer);
