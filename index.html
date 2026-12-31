@@ -177,6 +177,22 @@ select:focus{border-color:#a3e635;box-shadow:0 0 0 3px #a3e63522}
   .panel{width:100%;flex:1 1 100%;padding:16px}
 }
 
+ 
+/* Online player lobby */
+.lobby-login,.players-list,.invite-notice{background:#0b1423;border:1px solid #2b405d;border-radius:12px;padding:11px}
+.lobby-login label{display:block;font-size:.86rem;color:#c6d3e5;margin-bottom:6px}
+.lobby-name-row,.lobby-heading{display:flex;gap:8px;align-items:center;justify-content:space-between}
+#playerName{min-width:0;flex:1;background:#101d30;color:#edf4ff;border:1px solid #3b5575;border-radius:9px;padding:10px}
+.lobby-heading{font-size:.92rem}
+.lobby-heading button,.lobby-name-row button{font-size:.8rem;padding:8px 10px}
+.players-list{display:flex;flex-direction:column;gap:7px;max-height:230px;overflow:auto}
+.player-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px;background:#17263b;border:1px solid #2b405d;border-radius:9px}
+.player-row .online-dot{color:#a3e635;margin-left:5px}
+.player-row button{padding:7px 10px;font-size:.82rem;white-space:nowrap}
+.invite-notice{border-color:#a3e635;color:#eaffc8;line-height:1.8}
+.legacy-room{border-top:1px solid #2b405d;padding-top:9px}
+.legacy-room summary{cursor:pointer;color:#9eafc5;font-size:.86rem;margin-bottom:10px}
+
 </style>
 </head>
 <body>
@@ -404,7 +420,20 @@ https://github.com/shaack/cm-chessboard
       </select>
     </label>
     <section id="onlineBox" style="display:none;background:#292724;padding:10px;border-radius:9px;gap:8px;flex-direction:column">
-      <strong>🌐 بازی آنلاین</strong>
+      <strong>🌐 بازی آنلاین با دعوت بازیکن</strong>
+      <div class="lobby-login">
+        <label for="playerName">نام نمایشی شما</label>
+        <div class="lobby-name-row">
+          <input id="playerName" maxlength="20" placeholder="مثلاً آرش" autocomplete="nickname">
+          <button id="savePlayerName" type="button" class="sec">ثبت نام</button>
+        </div>
+      </div>
+      <div class="lobby-heading"><strong>بازیکنان آنلاین</strong><button id="refreshPlayers" type="button" class="sec">↻ بروزرسانی</button></div>
+      <div id="playersList" class="players-list"><div class="mode-note">برای دیدن بازیکنان، نام خود را ثبت کنید.</div></div>
+      <div id="inviteNotice" class="invite-notice" style="display:none"></div>
+      <div class="mode-note">روی نام بازیکن بزن و درخواست بازی بفرست. دوستت می‌تواند قبول یا رد کند.</div>
+      <details class="legacy-room">
+        <summary>بازی با کد اتاق (روش قدیمی)</summary>
       <button id="createRoom" type="button">➕ ساخت اتاق (سفید)</button>
       <div class="mode-note" id="hostNote">نکته: یکی «ساخت اتاق» را می‌زند و کد را می‌فرستد؛ دیگری همان کد را وارد می‌کند و «ورود» را می‌زند. (برای اینترنت معمولی STUN/TURN اضافه شده.)</div>
       <div style="display:flex;gap:6px">
@@ -421,6 +450,7 @@ https://github.com/shaack/cm-chessboard
         <button id="copyRoom" type="button" class="sec">📋 کپی کد اتاق</button>
         <div id="waitHint" class="mode-note" style="text-align:center">کد را به دوستت بده؛ وقتی وارد شد، بازی خودکار شروع می‌شود.</div>
       </div>
+      </details>
     </section>
     <label>⏱️ زمان هر بازیکن:
       <select id="clockPreset">
@@ -486,6 +516,103 @@ k:[-30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40,-50,-50,-40,-40,-30, -30,-40,-40
 
 let game=new Chess(), sel=null, flipped=false, busy=false, human='w', gameOver=false, gameMode='ai';
 let peer=null, connection=null, onlineColor='w', onlineReady=false, suppressNetwork=false;
+let lobbyPeer=null, lobbyPollTimer=null, lobbyPeerId='', lobbyBusy=false, seenInviteIds=new Set();
+const lobbyApi='/api';
+function lobbyMessage(message){const el=document.getElementById('netStatus');if(el)el.textContent=message;}
+function lobbyName(){return (document.getElementById('playerName')?.value||'').trim().replace(/\\s+/g,' ').slice(0,20);}
+async function lobbyRequest(path,options={}){
+  const response=await fetch(lobbyApi+path,{...options,headers:{'Content-Type':'application/json',...(options.headers||{})}});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok)throw new Error(data.error||'خطای ارتباط با سرور');
+  return data;
+}
+function renderPlayers(players){
+  const list=document.getElementById('playersList');if(!list)return;
+  const others=(players||[]).filter(p=>p.peerId!==lobbyPeerId);
+  if(!others.length){list.innerHTML='<div class="mode-note">فعلاً بازیکن دیگری آنلاین نیست. دوستت هم سایت را باز کند!</div>';return;}
+  list.innerHTML='';
+  for(const p of others){
+    const row=document.createElement('div');row.className='player-row';
+    const name=document.createElement('span');name.textContent='🟢 '+p.name;
+    const btn=document.createElement('button');btn.type='button';btn.textContent='دعوت به بازی';
+    btn.onclick=()=>sendGameInvite(p);
+    row.append(name,btn);list.appendChild(row);
+  }
+}
+async function sendGameInvite(player){
+  if(!lobbyPeerId){lobbyMessage('اول نام خودت را ثبت کن.');return;}
+  if(connection&&connection.open){lobbyMessage('الان داخل یک بازی هستی.');return;}
+  try{
+    await lobbyRequest('/invite',{method:'POST',body:JSON.stringify({fromPeerId:lobbyPeerId,toPeerId:player.peerId,fromName:lobbyName()})});
+    lobbyMessage('درخواست بازی برای '+player.name+' فرستاده شد. منتظر پاسخ هستیم...');
+  }catch(e){lobbyMessage('ارسال درخواست ناموفق بود: '+e.message);}
+}
+async function answerInvite(invite,accepted){
+  const notice=document.getElementById('inviteNotice');
+  try{
+    await lobbyRequest('/invite/'+encodeURIComponent(invite.id)+'/respond',{method:'POST',body:JSON.stringify({peerId:lobbyPeerId,accepted})});
+    notice.style.display='none';
+    if(!accepted){lobbyMessage('درخواست بازی رد شد.');return;}
+    if(!lobbyPeer||!lobbyPeer.open){lobbyMessage('اتصال آماده نیست؛ چند لحظه بعد دوباره تلاش کن.');return;}
+    gameMode='online';human='b';onlineColor='b';flipped=true;
+    suppressNetwork=true;game=new Chess();sel=null;busy=false;gameOver=false;resetClock();render();suppressNetwork=false;
+    lobbyMessage('در حال اتصال به '+invite.fromName+'...');
+    const conn=lobbyPeer.connect(invite.fromPeerId,{reliable:true,serialization:'json'});
+    if(!conn){lobbyMessage('ساخت اتصال ناموفق بود. دوباره تلاش کن.');return;}
+    setupConnection(conn,'b');
+  }catch(e){lobbyMessage('پاسخ به دعوت ناموفق بود: '+e.message);}
+}
+function showInvite(invite){
+  const notice=document.getElementById('inviteNotice');if(!notice)return;
+  notice.innerHTML='';
+  const msg=document.createElement('div');msg.textContent=invite.fromName+' شما را به بازی دعوت کرده است.';
+  const yes=document.createElement('button');yes.type='button';yes.textContent='قبول بازی';
+  const no=document.createElement('button');no.type='button';no.className='sec';no.textContent='رد';
+  yes.onclick=()=>answerInvite(invite,true);no.onclick=()=>answerInvite(invite,false);
+  const actions=document.createElement('div');actions.style.cssText='display:flex;gap:8px;margin-top:8px';actions.append(yes,no);
+  notice.append(msg,actions);notice.style.display='block';
+}
+async function pollLobby(){
+  if(!lobbyPeerId)return;
+  try{
+    const data=await lobbyRequest('/lobby?peerId='+encodeURIComponent(lobbyPeerId));
+    renderPlayers(data.players||[]);
+    const incoming=(data.invites||[]).find(x=>x.status==='pending'&&x.toPeerId===lobbyPeerId&&!seenInviteIds.has(x.id));
+    if(incoming){seenInviteIds.add(incoming.id);showInvite(incoming);}
+  }catch(e){lobbyMessage('ارتباط با فهرست بازیکنان قطع شد؛ در حال تلاش دوباره...');}
+}
+async function startLobby(){
+  if(lobbyBusy||lobbyPeerId)return;
+  const name=lobbyName();
+  if(!name){lobbyMessage('برای آنلاین شدن، اول نام نمایشی خودت را وارد کن.');document.getElementById('playerName')?.focus();return;}
+  if(typeof Peer==='undefined'){lobbyMessage('کتابخانه اتصال بارگذاری نشد. صفحه را رفرش کن.');return;}
+  lobbyBusy=true;
+  try{
+    lobbyPeer=createPeer(undefined,()=>{lobbyBusy=false;lobbyMessage('سرور ارتباطی در دسترس نیست؛ صفحه را رفرش کن.');});
+    lobbyPeer.on('open',async id=>{
+      lobbyPeerId=id;lobbyBusy=false;
+      try{await lobbyRequest('/presence',{method:'POST',body:JSON.stringify({peerId:id,name})});}
+      catch(e){lobbyMessage('ثبت حضور ناموفق بود: '+e.message);return;}
+      lobbyMessage('آنلاین شدی؛ می‌توانی به بازیکن‌ها دعوت بفرستی.');
+      if(lobbyPollTimer)clearInterval(lobbyPollTimer);
+      pollLobby();lobbyPollTimer=setInterval(pollLobby,3000);
+    });
+    lobbyPeer.on('connection',conn=>{
+      if(connection&&connection.open){conn.close();return;}
+      gameMode='online';human='w';onlineColor='w';flipped=false;
+      suppressNetwork=true;game=new Chess();sel=null;busy=false;gameOver=false;resetClock();render();suppressNetwork=false;
+      setupConnection(conn,'w');
+    });
+    lobbyPeer.on('error',err=>{lobbyBusy=false;lobbyMessage('خطای اتصال بازیکنان: '+(err?.type||'نامشخص'));});
+  }catch(e){lobbyBusy=false;lobbyMessage('اتصال برقرار نشد: '+e.message);}
+}
+async function saveLobbyName(){
+  const name=lobbyName();if(name.length<2){lobbyMessage('نام باید حداقل دو حرف داشته باشد.');return;}
+  try{localStorage.setItem('chessArenaPlayerName',name);}catch(e){}
+  if(lobbyPeer){try{await lobbyRequest('/presence',{method:'POST',body:JSON.stringify({peerId:lobbyPeerId,name})});}catch(e){}}
+  startLobby();
+}
+
 
 // Server config: when served by server.js (http/https) use same-origin /peerjs.
 // When opened as file:// fall back to PeerJS cloud.
@@ -1118,6 +1245,9 @@ function newGame(){
   document.getElementById('undo').disabled=gameMode==='online';
 
   if(gameMode==='online'){
+    const savedName=(()=>{try{return localStorage.getItem('chessArenaPlayerName')||''}catch(e){return ''}})();
+    const nameInput=document.getElementById('playerName');if(nameInput&&!nameInput.value)nameInput.value=savedName;
+    if(!lobbyPeerId&&!lobbyBusy&&lobbyName())startLobby();
     // Keep online connection; just reset board and notify peer.
     if(!connection || !connection.open){
       document.getElementById('netStatus').textContent='برای بازی آنلاین اول «ساخت اتاق» را بزن یا کد اتاق را وارد کن.';
@@ -1157,6 +1287,8 @@ document.getElementById('mode').onchange=()=>{
   newGame();
 };
 document.getElementById('testSound').onclick=()=>{unlockAudio();playSound('move')};
+document.getElementById('savePlayerName').onclick=saveLobbyName;
+document.getElementById('refreshPlayers').onclick=pollLobby;
 document.getElementById('createRoom').onclick=()=>createOnlineRoom();
 document.getElementById('joinRoom').onclick=()=>joinOnlineRoom();
 const copyBtn=document.getElementById('copyCode');
